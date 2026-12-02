@@ -68,8 +68,8 @@ The coin name must be the one the exchange uses. For example PEPE is `1000PEPE` 
 ## Setup
 
 ```bash
-git clone https://github.com/ESS-projects/tradingview-binance-bot.git
-cd tradingview-binance-bot
+git clone https://github.com/ESS-projects/tradingview-futures-bot.git
+cd tradingview-futures-bot
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
@@ -249,7 +249,7 @@ To stop paying, **delete** the server. A server that is only turned off is still
 ```bash
 ssh root@<SERVER_IP>
 apt update && apt install -y python3-venv git nginx
-git clone https://github.com/ESS-projects/tradingview-binance-bot.git /opt/tradebot
+git clone https://github.com/ESS-projects/tradingview-futures-bot.git /opt/tradebot
 cd /opt/tradebot
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 cp .env.example .env && nano .env      # fill in, then Ctrl+O, Enter, Ctrl+X
