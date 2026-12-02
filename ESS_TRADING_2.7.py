@@ -2,24 +2,32 @@ from flask import Flask, request, jsonify, abort
 from urllib.parse import urlparse, parse_qs
 from binance.client import Client
 from binance.exceptions import BinanceAPIException
-import asyncio
-from selenium import webdriver
 import pandas as pd
 import time
 from datetime import datetime
 import openpyxl
 from openpyxl.styles import Font
-from selenium.webdriver import Keys
-from selenium.webdriver.common.by import By
 import telebot
 from threading import Lock
 import math
 import logging
 import os
+import shutil
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# ilk çalıştırmada eksik ayar varsa anlaşılır şekilde söyle
+eksik = [ad for ad in ["BINANCE_API_KEY", "BINANCE_API_SECRET", "WEBHOOK_KEY"] if not os.getenv(ad)]
+if eksik:
+    print(f".env dosyasında eksik ayar var: {', '.join(eksik)}\nREADME'deki Setup kısmına bak.")
+    exit()
+if not os.path.exists("pozisyonlar_kayit.xlsx"):  # ilk çalıştırmada boş şablondan oluştur
+    shutil.copy("ornek_pozisyonlar_kayit.xlsx", "pozisyonlar_kayit.xlsx")
 
 # Sadece bu IP'lerden gelen HTTP logları gösterilecek
 #ALLOWED_IPS = ['127.0.0.1', '1.2.3.4']
-ALLOWED_IPS = os.getenv("ALLOWED_IPS", "127.0.0.1,1.2.3.4").split(",")
+ALLOWED_IPS = os.getenv("ALLOWED_IPS", "127.0.0.1").split(",")
 
 class IPFilter(logging.Filter):
     def filter(self, record):
@@ -41,14 +49,14 @@ lock = Lock()
 
 """ Binance hesabına ulaşım"""
 # API keyleri
-api_key = 'binance_public_key'
-api_gizli = 'binance_secret_key'
+api_key = os.getenv("BINANCE_API_KEY")
+api_gizli = os.getenv("BINANCE_API_SECRET")
 # hesaba giris
-client = Client(api_key, api_gizli)
+client = Client(api_key, api_gizli, testnet=os.getenv("BINANCE_TESTNET") == "1")
 
 """Telegram API ve chat ID"""
-TOKEN = "telegram_token"
-CHAT_ID = "chat_id"
+TOKEN = os.getenv("TELEGRAM_TOKEN")
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 """ Long açıp kapama"""
 # futures hesabina giris
@@ -100,8 +108,11 @@ def Kayit(Symbol, MACD, RSI, Volume, position, kazanc):
 
 # Telegram mesaj gönderme
 def send_telegram_message(text):
-    bot = telebot.TeleBot(TOKEN)
-    bot.send_message(chat_id=CHAT_ID, text=text)
+    try:
+        bot = telebot.TeleBot(TOKEN)
+        bot.send_message(chat_id=CHAT_ID, text=text)
+    except Exception as e:
+        print(f"Telegram mesajı gönderilemedi: {e}")
 
 
 # long pozisyonu açıp-kapama.
@@ -156,7 +167,7 @@ def close_half(symbol, counter, para, quantity):
             symbol=symbol,
             side='SELL' if counter == "LONG" else 'BUY',  # Satış işlemi (Long pozisyonu kapatmak için)
             type='MARKET',  # Piyasadan anlık fiyatla işlem yapıyoruz
-            quantity=(quantity * 0.5) if 'kapatilacak' in locals() else 1,  # Pozisyon miktarı
+            quantity=math.floor(quantity * 0.5 * 1000) / 1000,  # Pozisyon miktarının yarısı
             reduceOnly=True  # Acik long varsa kapar yoksa islem yapmaz
         )
         print(f"{counter} pozisyonu kapatıldı: {close_order}")
@@ -178,8 +189,7 @@ def close_position(symbol, counter, para, half):
                 kapatilacak = float(position['positionAmt'])
                 kapatilacak = abs(kapatilacak)
                 if half == 1:
-                    close_half(symbol, counter, para, kapatilacak)
-                    break
+                    return close_half(symbol, counter, para, kapatilacak)  # yarısını kapattıktan sonra tamamını kapatmasın
                 else:
                     continue
             else:
@@ -205,7 +215,7 @@ Short_fiyat = None
 """Server ile emir verme ve kontrol makenizması"""
 # server islemleri
 app = Flask(__name__)
-SC_KEY = "secret_key"
+SC_KEY = os.getenv("WEBHOOK_KEY")
 
 @app.route('/webhook', methods=['POST'])
 def webhook():
@@ -215,28 +225,37 @@ def webhook():
         print(f"Yetkisiz istek geldi. IP: {request.remote_addr}")
         abort(403)
     with lock:
+        global dosya_excel, sayfsa_excel
+        dosya_excel = openpyxl.load_workbook("pozisyonlar_kayit.xlsx")
+        sayfsa_excel = dosya_excel.active
 
         # Burda bu def in dışında olan pozisyon değerini başka değer tanımlamadan alıp değiştiriyoruz.
         posex = pd.read_excel("pozisyonlar_kayit.xlsx", header=None)
         pozisyon = int(posex.iloc[0, 7]) # 1. satır, 7. sutundeki veriyi int cinsincent oku.
         global Long_fiyat
         global Short_fiyat
+        if Long_fiyat is None or Short_fiyat is None:  # bot yeniden başladıysa giriş fiyatını excelden al
+            try:
+                Long_fiyat = Long_fiyat or float(posex.iloc[0, 8])
+                Short_fiyat = Short_fiyat or float(posex.iloc[0, 8])
+            except:
+                pass
         # Webhook'tan gelen JSON verisini alıyoruz
-        data = request.get_json()
+        data = request.get_json(silent=True)
         # Gelen veriyi konsola yazdırıyoruz
         print(f"Webhook'tan gelen veri: {data}")
 
         # Burada gelen veriye göre bir işlem yapabilirsiniz (örneğin, veriyi kaydetmek, bir işlem başlatmak vb.)
         if not data:
             print("Veri yok.")
-        if ('event' in data) and data:
+        if data and ('event' in data):
             try:
                 HALF = int(data['half'])
             except:
                 print("Gerçek sinyal değil!(Test amaçlı olabilir)")
                 abort(403)
             event = data['event']
-            PRICE = data['price']
+            PRICE = data.get('price')
 
             futures_balance = client.futures_account_balance()
             for asset in futures_balance:
@@ -245,17 +264,17 @@ def webhook():
                     para = float(asset['balance'])
 
             try:
-                macd = str(round(float(data['Macd']), 2))
-                macd1 = str(round(float(data['Macd1']), 2))
-                macd2 = str(round(float(data['Macd2']), 2))
+                macd = str(round(float(data.get('Macd', 0)), 2))
+                macd1 = str(round(float(data.get('Macd1', 0)), 2))
+                macd2 = str(round(float(data.get('Macd2', 0)), 2))
                 macd_list = (macd2, macd1, macd)
-                rsi = str(round(float(data['Rsi']), 2))
-                rsi1 = str(round(float(data['Rsi1']), 2))
-                rsi2 = str(round(float(data['Rsi2']), 2))
+                rsi = str(round(float(data.get('Rsi', 0)), 2))
+                rsi1 = str(round(float(data.get('Rsi1', 0)), 2))
+                rsi2 = str(round(float(data.get('Rsi2', 0)), 2))
                 rsi_list = (rsi2, rsi1, rsi)
-                volume = str(round(float(data['volume']), 2))
-                volume1 = str(round(float(data['volume1']), 2))
-                volume2 = str(round(float(data['volume2']), 2))
+                volume = str(round(float(data.get('volume', 0)), 2))
+                volume1 = str(round(float(data.get('volume1', 0)), 2))
+                volume2 = str(round(float(data.get('volume2', 0)), 2))
                 volume_list = (volume2, volume1, volume)
             except:
                 pass
@@ -288,7 +307,10 @@ def webhook():
 
                 if pozisyon == 0:
                     print("BTC LONG sinyali tetiklendi.")
-                    open_position(symbolBTC, "LONG")
+                    if open_position(symbolBTC, "LONG") is None:
+                        send_telegram_message("BTC LONG pozisyonu açılamadı! Binance hatası için logu kontrol et.")
+                        dosya_excel.save('pozisyonlar_kayit.xlsx')
+                        return jsonify({"message": "Pozisyon açılamadı"}), 200
                     ticker = client.get_symbol_ticker(symbol="BTCUSDT")
                     PRICE = round(float(ticker['price']),2)
                     Long_Open = f"""BITCOIN LONG AÇMA pozisyonu tetiklenmiştir!\nAçılan fiyat: {PRICE}\nAlım tipi: MARKET(LONG)"""
@@ -301,6 +323,7 @@ def webhook():
                         pass
                     print("Önce pozisyo: ", pozisyon)
                     sayfsa_excel.cell(row=1, column=8, value="1") # pozisyon = 1
+                    sayfsa_excel.cell(row=1, column=9, value=Long_fiyat) # giriş fiyatı
                     dosya_excel.save('pozisyonlar_kayit.xlsx')
                     print("Sonra pozisyon: ", pozisyon)
 
@@ -308,7 +331,7 @@ def webhook():
             # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
             # - - - - - - - - - - - - - - - -Long Position ETH- - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-            if event == 'super_long_signal-ETH':
+            elif event == 'super_long_signal-ETH':
                 print("ETH LONG sinyali tetiklendi.")
                 if pozisyon != 0 and pozisyon != 3:  # 4 eth short için
                     print("Halihazırda açık olan bir pozisyon vardır!")
@@ -332,9 +355,12 @@ def webhook():
                         pass
 
                 if pozisyon == 0:
-                    open_position(symbolETH, "LONG")
+                    if open_position(symbolETH, "LONG") is None:
+                        send_telegram_message("ETH LONG pozisyonu açılamadı! Binance hatası için logu kontrol et.")
+                        dosya_excel.save('pozisyonlar_kayit.xlsx')
+                        return jsonify({"message": "Pozisyon açılamadı"}), 200
                     ticker = client.get_symbol_ticker(symbol="ETHUSDT")
-                    PRICE = round(float(ticker['price']))
+                    PRICE = round(float(ticker['price']),2)
                     Long_Open_ETH = f"""ETHERIUM LONG AÇMA pozisyonu tetiklenmiştir!\nAçılan fiyat: {PRICE}\nAlım tipi: MARKET(LONG)"""
                     Long_fiyat = round(float(PRICE), 2)
                     send_telegram_message(Long_Open_ETH)
@@ -346,6 +372,7 @@ def webhook():
                         pass
                     print("Önce pozisyo: ", pozisyon)
                     sayfsa_excel.cell(row=1, column=8, value="2") # pozisyon = 2
+                    sayfsa_excel.cell(row=1, column=9, value=Long_fiyat) # giriş fiyatı
                     dosya_excel.save('pozisyonlar_kayit.xlsx')
                     print("Sonra pozisyon: ", pozisyon)
 
@@ -355,7 +382,7 @@ def webhook():
 
 
             # LONG close sinyali
-            if event == 'super_long_close-BTC':
+            elif event == 'super_long_close-BTC':
                 print("BTC LONG close sinyali tetiklendi.")
                 if pozisyon != 1:
                     print("Halihazırda öyle bir pozisyon yoktur!")
@@ -384,7 +411,7 @@ def webhook():
             # ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
             # Long close ETH
 
-            if event == 'super_long_close-ETH':
+            elif event == 'super_long_close-ETH':
                 print("ETH LONG close sinyali tetiklendi.")
                 if pozisyon != 2:
                     print("Halihazırda öyle bir pozisyon yoktur!")
@@ -420,7 +447,7 @@ def webhook():
 
 
             # SHORT açıp-kapama
-            if event == 'super_short_signal-BTC':
+            elif event == 'super_short_signal-BTC':
                 print("BTC SHORT sinyali tetiklendi.")
                 if pozisyon != 0 and pozisyon != 2:  # 4 eth short için
                     print("Halihazırda açık olan bir pozisyon vardır!")
@@ -446,7 +473,10 @@ def webhook():
                         pass
 
                 if pozisyon == 0:
-                    open_position(symbolBTC, "SHORT")
+                    if open_position(symbolBTC, "SHORT") is None:
+                        send_telegram_message("BTC SHORT pozisyonu açılamadı! Binance hatası için logu kontrol et.")
+                        dosya_excel.save('pozisyonlar_kayit.xlsx')
+                        return jsonify({"message": "Pozisyon açılamadı"}), 200
                     ticker = client.get_symbol_ticker(symbol="BTCUSDT")
                     PRICE = round(float(ticker['price']),2)
                     Short_Open_BTC = f"""BITCOIN SHORT AÇMA pozisyonu tetiklenmiştir!\nAçılan fiyat: {PRICE}\nAlım tipi: MARKET(SHORT)"""
@@ -459,6 +489,7 @@ def webhook():
                         pass
                     print("Önce pozisyon: ", pozisyon)
                     sayfsa_excel.cell(row=1, column=8, value="3") # pozisyon = 3
+                    sayfsa_excel.cell(row=1, column=9, value=Short_fiyat) # giriş fiyatı
                     dosya_excel.save('pozisyonlar_kayit.xlsx')
                     print("Sonra pozisyon: ", pozisyon)
 
@@ -466,7 +497,7 @@ def webhook():
             # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
             # - - - - - - - - - - - - - - - -Short Position ETH- - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-            if event == 'super_short_signal-ETH':
+            elif event == 'super_short_signal-ETH':
                 print("ETH SHORT sinyali tetiklendi.")
                 if pozisyon != 0 and pozisyon != 1:  # 4 eth short için
                     print("Halihazırda açık olan bir pozisyon vardır!")
@@ -491,7 +522,10 @@ def webhook():
                         pass
 
                 if pozisyon == 0:
-                    open_position(symbolETH, "SHORT")
+                    if open_position(symbolETH, "SHORT") is None:
+                        send_telegram_message("ETH SHORT pozisyonu açılamadı! Binance hatası için logu kontrol et.")
+                        dosya_excel.save('pozisyonlar_kayit.xlsx')
+                        return jsonify({"message": "Pozisyon açılamadı"}), 200
                     ticker = client.get_symbol_ticker(symbol="ETHUSDT")
                     PRICE = round(float(ticker['price']),2)
                     Short_Open_ETH = f""" ETHERIUM SHORT AÇMA pozisyonu tetiklenmiştir!\nAçılan fiyat: {PRICE}\nAlım tipi: MARKET(SHORT)"""
@@ -504,6 +538,7 @@ def webhook():
                         pass
                     print("Önce pozisyon: ", pozisyon)
                     sayfsa_excel.cell(row=1, column=8, value="4") # pozisyon = 4
+                    sayfsa_excel.cell(row=1, column=9, value=Short_fiyat) # giriş fiyatı
                     dosya_excel.save('pozisyonlar_kayit.xlsx')
                     print("Sonra pozisyon: ", pozisyon)
 
@@ -513,7 +548,7 @@ def webhook():
 
 
             # SHORT close sinyali
-            if event == 'super_short_close-BTC':
+            elif event == 'super_short_close-BTC':
                 print("BTC SHORT close sinyali tetiklendi.")
                 if pozisyon != 3:
                     print("Halihazırda öyle bir pozisyon yoktur!")
@@ -541,7 +576,7 @@ def webhook():
             # ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
             # Short close ETH
 
-            if event == 'super_short_close-ETH':
+            elif event == 'super_short_close-ETH':
                 print("ETH SHORT close sinyali tetiklendi.")
                 if pozisyon != 4:
                     print("Halihazırda öyle bir pozisyon yoktur!")
@@ -580,4 +615,4 @@ def webhook():
 """Sunucu"""
 # Flask sunucusunu çalıştırma
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=8080)  # Sunucu 8080 portunda çalışacak
+    app.run(debug=False, host='0.0.0.0', port=8080)  # Sunucu 8080 portunda çalışacak

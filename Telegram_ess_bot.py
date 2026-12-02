@@ -2,21 +2,34 @@ from binance.client import Client
 from binance.exceptions import BinanceAPIException
 import math
 import time
-from telegram.ext import ApplicationBuilder, CommandHandler
+from telegram.ext import ApplicationBuilder, CommandHandler, filters
 import threading
 import asyncio
 import openpyxl
 import pandas as pd
+import os
+import shutil
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# ilk çalıştırmada eksik ayar varsa anlaşılır şekilde söyle
+eksik = [ad for ad in ["BINANCE_API_KEY", "BINANCE_API_SECRET", "TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID"] if not os.getenv(ad)]
+if eksik:
+    print(f".env dosyasında eksik ayar var: {', '.join(eksik)}\nREADME'deki Setup kısmına bak.")
+    exit()
+if not os.path.exists("pozisyonlar_kayit.xlsx"):  # ilk çalıştırmada boş şablondan oluştur
+    shutil.copy("ornek_pozisyonlar_kayit.xlsx", "pozisyonlar_kayit.xlsx")
 
 # API keyleri
-api_key = 'api_key'
-api_gizli = 'api_secret'
+api_key = os.getenv("BINANCE_API_KEY")
+api_gizli = os.getenv("BINANCE_API_SECRET")
 # hesaba giris
-client = Client(api_key, api_gizli)
+client = Client(api_key, api_gizli, testnet=os.getenv("BINANCE_TESTNET") == "1")
 
 """Telegram API ve chat ID"""
-TOKEN = "telegram token"
-CHAT_ID = "ID"
+TOKEN = os.getenv("TELEGRAM_TOKEN")
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 app = ApplicationBuilder().token(TOKEN).build()
 
 #dosyaya erisim
@@ -25,6 +38,12 @@ dosya_excel = openpyxl.load_workbook("pozisyonlar_kayit.xlsx")
 sayfsa_excel = dosya_excel.active
 df = pd.read_excel("pozisyonlar_kayit.xlsx", header=None)
 value = df.iloc[0, 6]  # 1. satır = index 0, 7. sütun = index 6
+
+def excel_yukle():  # trade botu da bu dosyaya yazdığı için her seferinde yeniden oku
+    global dosya_excel, sayfsa_excel
+    dosya_excel = openpyxl.load_workbook("pozisyonlar_kayit.xlsx")
+    sayfsa_excel = dosya_excel.active
+
 
 async def send_telegram_message(text):
     await app.bot.send_message(chat_id=CHAT_ID, text=text)
@@ -116,25 +135,31 @@ async def close_all(symbol):
         await send_telegram_message(msg)
 
 async def close_all_command(update, context):
-    msg = "Butun pozisyonlar kapatildi"
+    kapanan = 0
+    for sembol in ["BTCUSDT", "ETHUSDT"]:
+        try:
+            client.futures_cancel_all_open_orders(symbol=sembol)
+            for position in client.futures_position_information(symbol=sembol):
+                miktar = float(position['positionAmt'])
+                if miktar != 0:
+                    client.futures_create_order(
+                        symbol=sembol,
+                        side='SELL' if miktar > 0 else 'BUY',
+                        type='MARKET',
+                        quantity=abs(miktar),
+                        reduceOnly=True
+                    )
+                    kapanan += 1
+        except BinanceAPIException as e:
+            print(f"API Hatası: {e.message}")
+    msg = "Butun pozisyonlar kapatildi" if kapanan else "Suanda hicbir pozisyon yok..."
     print(msg)
     await send_telegram_message(msg)
-    try:
-        open_orders = client.get_open_orders(symbol=symbol)
+    excel_yukle()
+    sayfsa_excel.cell(row=1, column=8, value="0")  # pozisyon = 0
+    dosya_excel.save('pozisyonlar_kayit.xlsx')
 
-        for order in open_orders:
-            client.cancel_order(symbol=symbol, orderId=order['orderId'])
-            # print(f"İptal edildi: Order ID {order['orderId']}")
-        sayfsa_excel.cell(row=1, column=8, value="0")  # pozisyon = 0
-        dosya_excel.save('pozisyonlar_kayit.xlsx')
-    except:
-        msg = "Suanda hicbir pozisyon yok..."
-        print(msg)
-        await send_telegram_message(msg)
-        sayfsa_excel.cell(row=1, column=8, value="0")  # pozisyon = 0
-        dosya_excel.save('pozisyonlar_kayit.xlsx')
-
-value = 0
+value = None
 async def stop_command(update, context):
     global value
     msg = "Bot durduruldu."
@@ -142,13 +167,22 @@ async def stop_command(update, context):
     await send_telegram_message(msg)
     # print(f"İptal edildi: Order ID {order['orderId']}")
     df = pd.read_excel("pozisyonlar_kayit.xlsx", header=None)
-    value = df.iloc[0, 7]  # 1. satır = index 0, 8. sütun = index 7
+    if int(df.iloc[0, 7]) != 5:  # iki kere /stop yazilirsa eski pozisyon kaybolmasin
+        value = int(df.iloc[0, 7])  # 1. satır = index 0, 8. sütun = index 7
+    excel_yukle()
     sayfsa_excel.cell(row=1, column=8, value="5")  # pozisyon = 0
     dosya_excel.save('pozisyonlar_kayit.xlsx')
 
 async def continue_command(update, context):
     global value
-    msg = "Bot durduruldu."
+    excel_yukle()
+    if str(sayfsa_excel.cell(row=1, column=8).value) != "5":
+        await send_telegram_message("Bot zaten çalışıyor.")
+        return
+    if value is None:
+        await send_telegram_message("Bot yeniden başladığı için eski pozisyon bilinmiyor. /set <0-4> kullan.")
+        return
+    msg = "Bot devam ediyor."
     print(msg)
     await send_telegram_message(msg)
     # print(f"İptal edildi: Order ID {order['orderId']}")
@@ -164,6 +198,7 @@ async def set_value(update, context):
         # Sadece 1 ile 4 arası sayı kabul et
         if 0 <= value <= 4:
             # Excel'e yaz (örnek: 1. satır, 7. sütun)
+            excel_yukle()
             sayfsa_excel.cell(row=1, column=8, value=value)
             dosya_excel.save("pozisyonlar_kayit.xlsx")
 
@@ -205,10 +240,11 @@ except:
 
 
 #app.add_handler(CommandHandler("start", start_command))
-app.add_handler(CommandHandler("close", close_all_command))
-app.add_handler(CommandHandler("stop", stop_command))
-app.add_handler(CommandHandler("cont", continue_command))
-app.add_handler(CommandHandler("set", set_value))
-app.add_handler(CommandHandler("help", help))
+app.add_handler(CommandHandler("close", close_all_command, filters=filters.Chat(chat_id=int(CHAT_ID))))
+app.add_handler(CommandHandler("stop", stop_command, filters=filters.Chat(chat_id=int(CHAT_ID))))
+app.add_handler(CommandHandler("cont", continue_command, filters=filters.Chat(chat_id=int(CHAT_ID))))
+app.add_handler(CommandHandler("set", set_value, filters=filters.Chat(chat_id=int(CHAT_ID))))
+app.add_handler(CommandHandler("help", help, filters=filters.Chat(chat_id=int(CHAT_ID))))
 
-app.run_polling()
+if __name__ == '__main__':
+    app.run_polling()
