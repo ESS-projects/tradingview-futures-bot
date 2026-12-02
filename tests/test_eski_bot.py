@@ -118,7 +118,7 @@ def test_eksik_ayar_ve_excel_olusturma(tmp_path, monkeypatch):
     import binance.client
     import pytest
     kok = Path(__file__).resolve().parent.parent
-    dosya = kok / "ESS_TRADING_2.7.py"
+    dosya = kok / "eski" / "ESS_TRADING_2.7.py"
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: None)
     for ad in ["BINANCE_API_KEY", "BINANCE_API_SECRET", "WEBHOOK_KEY"]:

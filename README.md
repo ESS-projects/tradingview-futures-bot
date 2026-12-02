@@ -1,24 +1,33 @@
-# TradingView → Binance Futures Bot
+# TradingView → Crypto Futures Bot
 
-A Flask server that receives **TradingView alerts** through a webhook and opens or closes **BTC/ETH positions on Binance Futures**. Every trade is sent to a **Telegram** group and written to an Excel file. A second bot lets you control it from Telegram (`/stop`, `/cont`, `/close`, `/set`).
+A Flask server that receives **TradingView alerts** through a webhook and opens or closes **futures positions on any coin and any exchange that supports leverage** (Binance, Bybit, OKX, Bitget, ...). The coin and the exchange come in the webhook message. Every trade is sent to a **Telegram** group and written to an Excel file. A second bot lets you control it from Telegram (`/stop`, `/cont`, `/close`, `/set`, `/durum`).
 
-> TradingView alarmlarını webhook ile alıp Binance Futures'ta BTC/ETH pozisyonu açan/kapatan, Telegram'a bildirim atan ve Telegram'dan yönetilebilen bot.
+> TradingView alarmlarını webhook ile alıp istenen borsada, istenen coinde kaldıraçlı pozisyon açan/kapatan, Telegram'a bildirim atan ve Telegram'dan yönetilebilen bot.
 
 ```
-TradingView alert ──► https://<tunnel or server>/webhook?key=... ──► ESS_TRADING_2.7.py ──► Binance Futures
+TradingView alert ──► https://<tunnel or server>/webhook?key=... ──► ESS_TRADING_3.0.py ──► Binance / Bybit / OKX ...
                                                                           │
                                                        Telegram group ◄───┴──► pozisyonlar_kayit.xlsx
                                                              ▲                        ▲
-                                                             └── Telegram_ess_bot.py ─┘  (/stop /cont /close /set)
+                                                             └── Telegram_ess_bot_3.0.py ─┘  (/stop /cont /close /set)
 ```
 
-> ⚠️ This bot trades with **real money** and uses **10x leverage** with 95% of the USDT balance. Start with `BINANCE_TESTNET=1`. This is not financial advice.
+> ⚠️ This bot trades with **real money** and uses **10x leverage** with 95% of the USDT balance. Start with the exchange's testnet (`BINANCE_TESTNET=1`). This is not financial advice.
+
+## Versions
+
+| Version | Files | Coins | Exchanges |
+|---|---|---|---|
+| **3.0** (use this) | `ESS_TRADING_3.0.py`, `Telegram_ess_bot_3.0.py` | Any coin with a USDT perpetual contract | Any exchange in [ccxt](https://github.com/ccxt/ccxt) that supports leverage |
+| 2.7 (old) | `eski/ESS_TRADING_2.7.py`, `eski/Telegram_ess_bot.py` | BTC, ETH | Binance only |
+
+3.0 has the same structure as 2.7. The only difference in the webhook is that `coin` and `exchange` are required.
 
 ## What you need
 
 | | Cost | Needed for |
 |---|---|---|
-| Binance account with Futures enabled ([binance.com](https://www.binance.com)) | Free (testnet: free, fake money) | Trading |
+| A futures account on an exchange (Binance, Bybit, OKX, ...) | Free (testnet: free, fake money) | Trading |
 | TradingView **Essential** plan or higher, with 2-factor authentication on | Paid | Webhook alerts (the free plan can't send them) |
 | Telegram | Free | Messages and commands (optional) |
 | Cloudflare Tunnel on your own computer **or** a Hetzner server | Free / about 4–6 € a month | Giving the bot an address TradingView can reach |
@@ -27,18 +36,34 @@ Order of setup: **Setup → Telegram → tunnel or server → TradingView alert.
 
 ## How it works
 
-- Only **one position** is open at a time. Its state is kept in cell `H1` of `pozisyonlar_kayit.xlsx`:
+- Only **one position** is open at a time. Its state is kept in cell `H1` of `pozisyonlar_kayit.xlsx` (the entry price in `I1`):
 
   | Value | Meaning |
   |---|---|
-  | 0 | No position, waiting for a signal |
-  | 1 / 2 | BTC LONG / ETH LONG is open |
-  | 3 / 4 | BTC SHORT / ETH SHORT is open |
-  | 5 | Bot stopped from Telegram (`/stop`) |
+  | `0` | No position, waiting for a signal |
+  | `binance\|SOL\|LONG` | This position is open (exchange, coin, direction) |
+  | `5` | Bot stopped from Telegram (`/stop`) |
 
-- **Switch:** if a short is open on one coin and a long signal comes for the other coin (or the other way around), the bot closes the old position and opens the new one.
+- **Position size:** 95% of the free USDT balance × leverage (default 10x). The bot converts it to the exchange's contract size (e.g. 1 contract = 0.1 SOL on MEXC, 1000 DOGE on OKX).
+- **Switch:** if a position is open on another coin (or another exchange) in the opposite direction, the bot closes it and opens the new one. A signal in the same direction, or on the same coin, is ignored until the open position is closed.
 - **Half close:** a close signal with `"half": 1` closes half of the position, `"half": 0` closes all of it.
 - Each trade is written to Excel with the MACD, RSI and volume of the last 3 bars and the profit/loss %.
+
+## Exchanges
+
+The exchange name is written as in ccxt. These were checked with live market data (symbols, contract sizes, leverage support). Orders were only tested against a fake exchange in `tests/`.
+
+| `exchange` | Testnet (`_TESTNET=1`) | Passphrase (`_API_PASSWORD`) |
+|---|---|---|
+| `binance` | ✅ [testnet.binancefuture.com](https://testnet.binancefuture.com) | – |
+| `bybit` | ✅ | – |
+| `okx` | ✅ (demo trading) | ✅ |
+| `bitget` | ✅ (demo trading) | ✅ |
+| `bingx` | ✅ | – |
+| `kucoinfutures` | – | ✅ |
+| `mexc` | – | – (MEXC limits futures trading over the API for most accounts) |
+
+The coin name must be the one the exchange uses. For example PEPE is `1000PEPE` on Binance. If the coin has no USDT perpetual contract on that exchange, the bot sends a Telegram message and does nothing.
 
 ## Setup
 
@@ -57,21 +82,25 @@ Fill in `.env`:
 |---|---|
 | `BINANCE_API_KEY`, `BINANCE_API_SECRET` | Binance → Profile → API Management → Create API. Tick **Enable Futures**. For the testnet, get keys from [testnet.binancefuture.com](https://testnet.binancefuture.com) |
 | `BINANCE_TESTNET` | `1` = testnet (fake money), `0` = real account |
+| `BYBIT_API_KEY`, `OKX_API_KEY`, ... | Same for every exchange you use: `<EXCHANGE>_API_KEY`, `<EXCHANGE>_API_SECRET`, `<EXCHANGE>_TESTNET`, and `<EXCHANGE>_API_PASSWORD` for OKX, Bitget and KuCoin. Give the key **futures trading** permission |
+| `LEVERAGE` | Default leverage, `10` if empty. A webhook can override it with `"leverage"` |
 | `TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID` | See [Telegram](#telegram) below. Leave empty if you don't want messages |
 | `WEBHOOK_KEY` | Any long random text. It goes into the webhook URL so nobody else can send signals |
 | `ALLOWED_IPS` | Requests from these IPs are shown in the log. `127.0.0.1` is enough |
 
-The Binance Futures account must be in **One-way mode** (Futures → ⚙️ → Position Mode).
+The futures account must be in **One-way mode** (not Hedge mode) on every exchange you use. On Binance: Futures → ⚙️ → Position Mode.
 
 Run (two terminals):
 
 ```bash
-python ESS_TRADING_2.7.py        # webhook server on port 8080
-python Telegram_ess_bot.py       # Telegram commands (optional)
-pytest                           # tests with a fake Binance, no real orders
+python ESS_TRADING_3.0.py          # webhook server on port 8080
+python Telegram_ess_bot_3.0.py     # Telegram commands (optional)
+pytest                             # tests with a fake exchange, no real orders
 ```
 
-If a key is missing in `.env`, the bot stops and prints which one. `pozisyonlar_kayit.xlsx` is created from the empty template on the first run.
+The old version runs the same way: `python eski/ESS_TRADING_2.7.py` and `python eski/Telegram_ess_bot.py`. Don't run both versions with the same Excel file.
+
+If a setting is missing in `.env`, the bot prints which one (`WEBHOOK_KEY` at start, exchange keys when a signal for that exchange comes). `pozisyonlar_kayit.xlsx` is created from the empty template on the first run.
 
 ## Telegram
 
@@ -87,21 +116,26 @@ If a key is missing in `.env`, the bot stops and prints which one. `pozisyonlar_
    `https://api.telegram.org/bot<TELEGRAM_TOKEN>/getUpdates`
 4. Find `"chat":{"id":-100xxxxxxxxxx` and put that number (with the `-`) in `TELEGRAM_CHAT_ID`.
 
-If the page shows `"result":[]`, send another message in the group and refresh. Do this before starting `Telegram_ess_bot.py`, because while the bot is running it reads the messages first.
+If the page shows `"result":[]`, send another message in the group and refresh. Do this before starting `Telegram_ess_bot_3.0.py`, because while the bot is running it reads the messages first.
 To get the messages in a private chat instead of a group, write to the bot directly; the ID is then a positive number.
 
 **3. Messages**
-`ESS_TRADING_2.7.py` sends a message to this chat every time a position is opened or closed (price, profit/loss, balance).
+`ESS_TRADING_3.0.py` sends a message to this chat every time a position is opened or closed (price, profit/loss, balance).
 
-**4. Commands** (`Telegram_ess_bot.py`, only work in the chat above)
+**4. Commands** (`Telegram_ess_bot_3.0.py`, only work in the chat above)
 
 | Command | What it does |
 |---|---|
 | `/help` | Lists the commands |
+| `/durum` | Shows the open position and its entry price |
 | `/stop` | Stops the bot. Signals are ignored, open positions stay open |
 | `/cont` | Continues from the position the bot had before `/stop` |
-| `/close` | Closes all BTC/ETH futures positions at market price and cancels open orders |
-| `/set 0-4` | Tells the bot which position is open (e.g. after you opened one by hand) |
+| `/close` | Closes the bot's open position at market price and cancels its open orders |
+| `/close bybit SOL` | Closes that position |
+| `/set 0` | Tells the bot that no position is open |
+| `/set binance SOL LONG 150.2` | Tells the bot this position is open (e.g. after you opened one by hand). The entry price is optional |
+
+The old `eski/Telegram_ess_bot.py` has the same commands with `/set 0-4` (1–4 = BTC/ETH long/short).
 
 ## TradingView
 
@@ -109,16 +143,17 @@ Do this after the bot is running and you have an address from the [tunnel](#runn
 
 ### Option A: the example indicator (easiest)
 
-[`tradingview/ess_sinyal.pine`](tradingview/ess_sinyal.pine) opens a long when MACD crosses above its signal line and a short when it crosses below (filtered with RSI). It builds the JSON message itself, so you don't have to write anything. It is a simple example, not a profitable strategy; change the conditions for your own.
+[`tradingview/ess_sinyal.pine`](tradingview/ess_sinyal.pine) opens a long when MACD crosses above its signal line and a short when it crosses below (filtered with RSI). It builds the JSON message itself with the chart's coin, so you don't have to write anything. It is a simple example, not a profitable strategy; change the conditions for your own.
 
-1. Open a chart of **BINANCE:BTCUSDT.P** on TradingView and pick a timeframe (e.g. 15m).
+1. Open a chart of the coin's perpetual contract on TradingView, e.g. **BINANCE:SOLUSDT.P**, and pick a timeframe (e.g. 15m).
 2. At the bottom, open **Pine Editor**, delete what is there, paste the content of `ess_sinyal.pine` and click **Add to chart**.
+   In the indicator's ⚙️ **Settings**, write the exchange to trade on (`binance`, `bybit`, `okx`, ...) and the leverage.
 3. Click **Alert** (⏰) at the top. Set:
    - **Condition:** `ESS sinyal (örnek)` → **Any alert() function call**
    - **Expiration:** as late as possible (or open-ended)
 4. In **Notifications**, tick **Webhook URL** and paste:
    `https://<your-address>/webhook?key=<WEBHOOK_KEY>`
-5. Click **Create**. Repeat steps 1–5 on **BINANCE:ETHUSDT.P** for ETH.
+5. Click **Create**. Repeat steps 1–5 for every coin you want to trade.
 
 When the condition happens, the bot prints `Webhook'tan gelen veri: ...` and opens or closes the position.
 
@@ -128,7 +163,10 @@ Make your script send the JSON below, either with `alert(message)` in Pine (then
 
 ```json
 {
-  "event": "super_long_signal-BTC",
+  "event": "super_long_signal",
+  "coin": "{{ticker}}",
+  "exchange": "binance",
+  "leverage": 10,
   "half": 0,
   "price": {{close}},
   "Macd": 0, "Macd1": 0, "Macd2": 0,
@@ -139,26 +177,29 @@ Make your script send the JSON below, either with `alert(message)` in Pine (then
 
 | Field | Required | Meaning |
 |---|---|---|
-| `event` | ✅ | What to do, one of the 8 values below |
+| `event` | ✅ | What to do, one of the 4 values below |
+| `coin` | ✅ | `SOL`, `BTC`, `1000PEPE`... `SOLUSDT` and `SOLUSDT.P` also work, so `{{ticker}}` can be used |
+| `exchange` | ✅ | `binance`, `bybit`, `okx`, `bitget`... (see [Exchanges](#exchanges)) |
+| `leverage` | – | Leverage for this trade. If missing, `LEVERAGE` from `.env` (10) |
 | `half` | ✅ | `1` = close half of the position, `0` = close all. Write `0` for open signals |
-| `price` | – | Only for the log, the bot uses the live Binance price. `{{close}}` or `0` |
+| `price` | – | Only for the log, the bot uses the live exchange price. `{{close}}` or `0` |
 | `Macd`, `Rsi`, `volume` (+ `1`, `2`) | – | Indicator values of the last 3 bars, only written to Excel. You can send them from your script with `{{plot("name")}}`. **If you don't use them, write `0`** |
 
-`event` values:
+`event` values (the old style with the coin at the end, like `super_long_signal-BTC`, also works):
 
 | Open | Close |
 |---|---|
-| `super_long_signal-BTC` | `super_long_close-BTC` |
-| `super_long_signal-ETH` | `super_long_close-ETH` |
-| `super_short_signal-BTC` | `super_short_close-BTC` |
-| `super_short_signal-ETH` | `super_short_close-ETH` |
+| `super_long_signal` | `super_long_close` |
+| `super_short_signal` | `super_short_close` |
+
+For the old version (2.7) the event must end with `-BTC` or `-ETH` and `coin`/`exchange` are not needed.
 
 Test it without TradingView:
 
 ```bash
 curl -X POST "http://localhost:8080/webhook?key=<WEBHOOK_KEY>" \
      -H "Content-Type: application/json" \
-     -d '{"event": "super_long_signal-BTC", "half": 0, "price": 0}'
+     -d '{"event": "super_long_signal", "coin": "SOL", "exchange": "binance", "half": 0}'
 ```
 
 ## Running on your own computer (Cloudflare Tunnel)
@@ -168,7 +209,7 @@ TradingView can't reach `localhost`. [Cloudflare Tunnel](https://developers.clou
 ```bash
 brew install cloudflared                          # Windows: winget install --id Cloudflare.cloudflared
                                                   # Linux:   see the Cloudflare docs for the .deb package
-python ESS_TRADING_2.7.py                         # first terminal
+python ESS_TRADING_3.0.py                         # first terminal
 cloudflared tunnel --url http://localhost:8080    # second terminal
 ```
 
@@ -199,7 +240,7 @@ A server keeps the bot running when your computer is off. The cheapest Hetzner s
    - **Networking:** keep Public IPv4 on
    - **SSH keys:** **Add SSH key** → paste the key from step 3
    - **Create & Buy now**
-5. After about a minute the server's IP address is shown. In Binance API Management, restrict the API key to this IP.
+5. After about a minute the server's IP address is shown. In your exchange's API settings, restrict the API key to this IP.
 
 To stop paying, **delete** the server. A server that is only turned off is still billed.
 
@@ -224,14 +265,15 @@ After=network-online.target
 
 [Service]
 WorkingDirectory=/opt/tradebot
-ExecStart=/opt/tradebot/.venv/bin/python ESS_TRADING_2.7.py
+ExecStart=/opt/tradebot/.venv/bin/python ESS_TRADING_3.0.py
+Environment=PYTHONUNBUFFERED=1
 Restart=always
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
-sed -e 's/TradingView webhook bot/Telegram control bot/' -e 's/ESS_TRADING_2.7.py/Telegram_ess_bot.py/' \
+sed -e 's/TradingView webhook bot/Telegram control bot/' -e 's/ESS_TRADING_3.0.py/Telegram_ess_bot_3.0.py/' \
     /etc/systemd/system/tradebot.service > /etc/systemd/system/telegrambot.service
 
 systemctl daemon-reload
@@ -264,11 +306,12 @@ Update later with `cd /opt/tradebot && git pull && systemctl restart tradebot te
 
 | File | |
 |---|---|
-| `ESS_TRADING_2.7.py` | Webhook server and trading logic |
-| `Telegram_ess_bot.py` | Telegram commands |
+| `ESS_TRADING_3.0.py` | Webhook server and trading logic, any coin and exchange |
+| `Telegram_ess_bot_3.0.py` | Telegram commands |
+| `eski/` | Old version 2.7 (BTC/ETH on Binance) |
 | `tradingview/ess_sinyal.pine` | Example TradingView indicator that sends the signals |
 | `ornek_pozisyonlar_kayit.xlsx` | Empty Excel template (`G1` = next row, `H1` = position, `I1` = entry price) |
-| `tests/` | Tests with a fake Binance client and fake Telegram |
+| `tests/` | Tests with a fake exchange and fake Telegram, for both versions |
 
 ## License
 
