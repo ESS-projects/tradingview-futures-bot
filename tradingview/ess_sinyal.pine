@@ -1,0 +1,42 @@
+//@version=6
+// Örnek sinyal indikatörü: MACD kesişimi + RSI filtresi.
+// Bota ESS_TRADING_2.7.py'nin beklediği JSON'u alert() ile gönderir.
+// BTCUSDT.P grafiğinde "-BTC", ETHUSDT.P grafiğinde "-ETH" sinyali üretir.
+indicator("ESS sinyal (örnek)", overlay = false)
+
+hizli = input.int(12, "MACD hızlı")
+yavas = input.int(26, "MACD yavaş")
+sinyalUzunluk = input.int(9, "MACD sinyal")
+rsiUzunluk = input.int(14, "RSI")
+rsiUst = input.int(70, "RSI üst sınır (long açma)")
+rsiAlt = input.int(30, "RSI alt sınır (short açma)")
+
+[macd, sinyal, _] = ta.macd(close, hizli, yavas, sinyalUzunluk)
+rsi = ta.rsi(close, rsiUzunluk)
+coin = syminfo.basecurrency  // BTC veya ETH
+
+yukari = ta.crossover(macd, sinyal)
+asagi = ta.crossunder(macd, sinyal)
+
+// son 3 mumun MACD, RSI ve hacmi (sadece Excel kaydı için)
+ind = ', "Macd": ' + str.tostring(macd) + ', "Macd1": ' + str.tostring(macd[1]) + ', "Macd2": ' + str.tostring(macd[2])
+ind := ind + ', "Rsi": ' + str.tostring(rsi) + ', "Rsi1": ' + str.tostring(rsi[1]) + ', "Rsi2": ' + str.tostring(rsi[2])
+ind := ind + ', "volume": ' + str.tostring(volume) + ', "volume1": ' + str.tostring(volume[1]) + ', "volume2": ' + str.tostring(volume[2])
+
+mesaj(string event, int half) =>
+    '{"event": "' + event + '-' + coin + '", "half": ' + str.tostring(half) + ', "price": ' + str.tostring(close) + ind + '}'
+
+// önce kapama, sonra açma gönderilir
+if asagi
+    alert(mesaj("super_long_close", 0), alert.freq_once_per_bar_close)
+    if rsi > rsiAlt
+        alert(mesaj("super_short_signal", 0), alert.freq_once_per_bar_close)
+if yukari
+    alert(mesaj("super_short_close", 0), alert.freq_once_per_bar_close)
+    if rsi < rsiUst
+        alert(mesaj("super_long_signal", 0), alert.freq_once_per_bar_close)
+
+plot(macd, "MACD", color.blue)
+plot(sinyal, "Sinyal", color.orange)
+plotshape(yukari, "Long", shape.triangleup, location.bottom, color.green)
+plotshape(asagi, "Short", shape.triangledown, location.top, color.red)

@@ -1,0 +1,8 @@
+python-binance
+flask
+pandas
+openpyxl
+pyTelegramBotAPI
+python-telegram-bot>=20
+python-dotenv
+pytest
